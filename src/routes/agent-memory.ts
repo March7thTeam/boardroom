@@ -6,9 +6,11 @@ import {
   createEntry,
   deleteEntry,
   findExistingProjectEvent,
+  linkSummary,
   listEntries,
   listPointers,
   loadEntry,
+  pointerLinkView,
   readPointer,
   requestLink,
   spaceFor,
@@ -60,6 +62,15 @@ function expectedVersion(c: Context<AppEnv>): number {
   if (!Number.isInteger(value) || value < 1) {
     throw new HttpError(400, "INVALID_ARGUMENT", "If-Match must be a memory entry version");
   }
+  return value;
+}
+
+function queryMessageId(c: Context<AppEnv>): string | null {
+  const raw = c.req.query("message_id");
+  if (raw === undefined) return null;
+  const value = raw.trim();
+  if (!value) return null;
+  if (value.length > 200) throw new HttpError(400, "INVALID_ARGUMENT", "message_id must be at most 200 characters");
   return value;
 }
 
@@ -143,7 +154,7 @@ agentMemoryRoutes.post("/memory/entries", requireAgent, async (c) => {
     sourceCardId: body.source_card_id ?? null,
     messageId: body.message_id ?? null,
   });
-  return c.json({ entry: result.entry, ...result.event }, 201);
+  return c.json({ entry: result.entry, ...result.event }, result.event.duplicate ? 200 : 201);
 });
 
 agentMemoryRoutes.delete("/memory/entries/:eid", requireAgent, async (c) => {
@@ -151,7 +162,7 @@ agentMemoryRoutes.delete("/memory/entries/:eid", requireAgent, async (c) => {
   const version = expectedVersion(c);
   const actor = agentActor(c);
   const entryId = c.req.param("eid");
-  const messageId = c.req.query("message_id") ?? null;
+  const messageId = queryMessageId(c);
   const revokeLinks = ["1", "true"].includes((c.req.query("revoke_links") ?? "").toLowerCase());
 
   if (messageId) {
@@ -172,8 +183,7 @@ agentMemoryRoutes.delete("/memory/entries/:eid", requireAgent, async (c) => {
 
 agentMemoryRoutes.get("/memory/pointers", requireAgent, async (c) => {
   const projectId = await assertScope(c, c.req.query("project_id"));
-  const agent = c.get("agent");
-  const pointers = await listPointers(c.env.DB, agent.id, projectId);
+  const pointers = await listPointers(c.env.DB, projectId);
   return c.json({
     project_id: projectId,
     pointers: pointers.map(({ link, entry }) => ({
@@ -204,22 +214,14 @@ agentMemoryRoutes.post("/memory/links", requireAgent, async (c) => {
     actor,
     messageId: body.message_id ?? null,
   });
-  return c.json({ link: result.link, ...result.event }, 201);
+  return c.json({ link: linkSummary(result.link), ...result.event }, result.event.duplicate ? 200 : 201);
 });
 
 agentMemoryRoutes.get("/memory/pointers/:lid", requireAgent, async (c) => {
   const projectId = await assertScope(c, c.req.query("project_id"));
-  const agent = c.get("agent");
-  const { link, entry } = await readPointer(c.env.DB, agent.id, projectId, c.req.param("lid"));
+  const { link, entry } = await readPointer(c.env.DB, projectId, c.req.param("lid"));
   return c.json({
-    link: {
-      id: link.id,
-      entry_id: link.entry_id,
-      from_project_id: link.from_project_id,
-      to_project_id: link.to_project_id,
-      state: link.state,
-      activated_at: link.target_approved_at,
-    },
+    link: pointerLinkView(link),
     entry,
   });
 });

@@ -26,14 +26,17 @@ afterEach(() => {
 });
 
 interface Body {
-  entry?: { id: string; version: number; body?: string; title?: string; status: string; shareable?: boolean };
-  link?: { id: string; state: string; from_project_id: string; to_project_id: string };
-  pointers?: Array<{ link_id: string; entry_id: string; title: string }>;
-  entries?: Array<{ id: string; version: number }>;
+  entry?: { id: string; version: number; body?: string; title?: string; status: string; shareable?: boolean; source_card_id?: string | null };
+  link?: { id: string; state: string; from_project_id: string; to_project_id: string } & Record<string, unknown>;
+  pointers?: Array<{ link_id: string; entry_id: string; title: string; source_deleted?: boolean }>;
+  entries?: Array<{ id: string; version: number; title?: string; body?: string }>;
   revoked_links?: number;
   duplicate?: boolean;
   seq?: number | null;
   entry_id?: string;
+  link_id?: string;
+  next_cursor?: string | null;
+  has_more?: boolean;
   error?: { code: string; message: string };
 }
 
@@ -47,11 +50,13 @@ async function fixture() {
   db.sqlite.exec(`
     INSERT INTO users(id,email,role) VALUES('u_owner','owner@example.test','member');
     INSERT INTO users(id,email,role) VALUES('u_guest','guest@example.test','member');
+    INSERT INTO users(id,email,role) VALUES('u_beta','beta@example.test','member');
     INSERT INTO projects(id,slug,name,created_by) VALUES('${PRJ_A}','alpha','Alpha','u_owner');
     INSERT INTO projects(id,slug,name,created_by) VALUES('${PRJ_B}','beta','Beta','u_owner');
     INSERT INTO project_members(project_id,user_id,role,added_by) VALUES('${PRJ_A}','u_owner','owner','u_owner');
     INSERT INTO project_members(project_id,user_id,role,added_by) VALUES('${PRJ_B}','u_owner','owner','u_owner');
     INSERT INTO project_members(project_id,user_id,role,added_by) VALUES('${PRJ_A}','u_guest','member','u_owner');
+    INSERT INTO project_members(project_id,user_id,role,added_by) VALUES('${PRJ_B}','u_beta','member','u_owner');
     -- a-bot: A only; b-bot: B only; dual: active in both (the pointer carrier)
     INSERT INTO agents(id,slug) VALUES('${PRJ_A}:a-bot','a-bot');
     INSERT INTO agent_projects(agent_id,project_id,status,local_slug) VALUES('${PRJ_A}:a-bot','${PRJ_A}','active','a-bot');
@@ -594,7 +599,11 @@ describe("project memory spaces (P1) — review regressions", () => {
     expect(Object.keys(beforeRevoke)).not.toContain("frozen_body");
     expect(Object.keys(beforeRevoke)).not.toContain("frozen_title");
 
-    await call(`/api/v1/projects/${PRJ_A}/memory/links/${linkId}/revoke`, { reason: "rotated" });
+    const revokedResponse = await call(`/api/v1/projects/${PRJ_A}/memory/links/${linkId}/revoke`, { reason: "rotated" });
+    expect(revokedResponse.status, JSON.stringify(revokedResponse.body)).toBe(200);
+    const revokedLink = revokedResponse.body.link!;
+    expect(Object.keys(revokedLink)).not.toContain("frozen_body");
+    expect(Object.keys(revokedLink)).not.toContain("frozen_title");
     const revoked = await call(`/agent/memory/pointers/${linkId}`, {}, { method: "GET", agent: "dual" });
     expect(revoked.status).toBe(410);
 
@@ -619,5 +628,215 @@ describe("project memory spaces (P1) — review regressions", () => {
     const slugs = (db.sqlite.prepare("SELECT slug FROM memory_spaces ORDER BY slug").all() as Array<{ slug: string }>)
       .map((row) => row.slug);
     expect(slugs).toEqual(["alpha", "alpha-2"]);
+  });
+
+  it("lets target-project humans list and read active pointers", async () => {
+    const { call, createSharedEntry } = await fixture();
+    const entryId = await createSharedEntry();
+    const linkId = await activateLink(call, entryId);
+    const betaOnly = { email: "beta@example.test" };
+
+    const list = await call(`/api/v1/projects/${PRJ_B}/memory/pointers`, {}, { method: "GET", ...betaOnly });
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body.pointers).toHaveLength(1);
+    expect(list.body.pointers![0]).toMatchObject({
+      link_id: linkId,
+      entry_id: entryId,
+      title: "Release checklist",
+      source_deleted: false,
+    });
+
+    const read = await call(`/api/v1/projects/${PRJ_B}/memory/pointers/${linkId}`, {}, { method: "GET", ...betaOnly });
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    expect(read.body.entry).toMatchObject({ body: "step 1", source_deleted: false, source_missing: false });
+    expect(Object.keys(read.body.link!)).not.toContain("frozen_body");
+
+    // Source-only member cannot use the target project's pointer endpoints.
+    const sourceOnly = await call(
+      `/api/v1/projects/${PRJ_B}/memory/pointers/${linkId}`,
+      {},
+      { method: "GET", email: "guest@example.test" },
+    );
+    expect(sourceOnly.status).toBe(404);
+
+    await call(`/api/v1/projects/${PRJ_A}/memory/links/${linkId}/revoke`, {});
+    const revoked = await call(`/api/v1/projects/${PRJ_B}/memory/pointers/${linkId}`, {}, { method: "GET", ...betaOnly });
+    expect(revoked.status).toBe(410);
+    expect(revoked.body.error?.code).toBe("LINK_REVOKED");
+  });
+
+  it("scans tags for credentials and validates source cards", async () => {
+    const { call, db } = await fixture();
+    const tagged = await call("/agent/memory/entries", {
+      title: "safe title",
+      body: "safe body",
+      tags: ["kbt1.prj_01ARZ3NDEKTSV4RRFFQ69G5FAV:a-bot.abcdefgh"],
+    });
+    expect(tagged.status).toBe(422);
+    expect(tagged.body.error?.code).toBe("SECRET_DETECTED");
+
+    db.sqlite.exec(`INSERT INTO cards(id, project_id, title, created_by_type, created_by_id)
+      VALUES('c_beta', '${PRJ_B}', 'Beta card', 'user', 'u_owner'),
+            ('c_alpha', '${PRJ_A}', 'Alpha card', 'user', 'u_owner')`);
+    const crossProject = await call("/agent/memory/entries", { title: "t", body: "b", source_card_id: "c_beta" });
+    expect(crossProject.status).toBe(400);
+    expect(crossProject.body.error?.code).toBe("INVALID_ARGUMENT");
+    const missing = await call("/agent/memory/entries", { title: "t", body: "b", source_card_id: "c_missing" });
+    expect(missing.status).toBe(400);
+    const valid = await call("/agent/memory/entries", { title: "t", body: "b", source_card_id: "c_alpha" });
+    expect(valid.status, JSON.stringify(valid.body)).toBe(201);
+    expect(valid.body.entry?.source_card_id).toBe("c_alpha");
+  });
+
+  it("enforces the per-space active entry quota", async () => {
+    const { call, db } = await fixture();
+    const first = await call(`/api/v1/projects/${PRJ_A}/memory/entries`, { title: "seed", body: "b" });
+    expect(first.status).toBe(201);
+    const space = db.sqlite.prepare("SELECT id FROM memory_spaces WHERE project_id = ?").get(PRJ_A) as { id: string };
+    db.sqlite.exec(`WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 1999)
+      INSERT INTO memory_entries
+        (id, space_id, project_id, title, body, body_hash, tags_json, status, version, shareable, created_by_type, created_by_id)
+      SELECT 'me_seed_' || x, '${space.id}', '${PRJ_A}', 'title ' || x, 'body', 'hash', '[]', 'active', 1, 0, 'user', 'u_owner'
+      FROM cnt`);
+    const over = await call(`/api/v1/projects/${PRJ_A}/memory/entries`, { title: "over", body: "b" });
+    expect(over.status).toBe(409);
+    expect(over.body.error?.code).toBe("QUOTA_EXCEEDED");
+    expect(over.body.error?.message).not.toMatch(/agent/i);
+  });
+
+  it("allows shareable toggling on a deleted entry", async () => {
+    const { call } = await fixture();
+    const created = await call(`/api/v1/projects/${PRJ_A}/memory/entries`, { title: "gone", body: "b" });
+    expect(created.status).toBe(201);
+    const entryId = created.body.entry!.id;
+    const deleted = await call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}`, {}, {
+      method: "DELETE",
+      headers: { "If-Match": "1" },
+    });
+    expect(deleted.status).toBe(200);
+    const on = await call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}/shareable`, { shareable: true });
+    expect(on.status, JSON.stringify(on.body)).toBe(200);
+    expect(on.body.entry?.shareable).toBe(true);
+    const off = await call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}/shareable`, { shareable: false });
+    expect(off.status).toBe(200);
+    expect(off.body.entry?.shareable).toBe(false);
+  });
+
+  it("rejects source approval after the entry was deleted and duplicate open links", async () => {
+    const { call, createSharedEntry } = await fixture();
+    const entryId = await createSharedEntry();
+    const first = await call("/agent/memory/links", { entry_id: entryId }, { agent: "b" });
+    expect(first.status).toBe(201);
+    const duplicate = await call("/agent/memory/links", { entry_id: entryId }, { agent: "b" });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error?.code).toBe("CONFLICT");
+
+    const deleted = await call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}`, {}, {
+      method: "DELETE",
+      headers: { "If-Match": "1" },
+    });
+    expect(deleted.status).toBe(200);
+    const approve = await call(`/api/v1/projects/${PRJ_A}/memory/links/${first.body.link!.id}/approve`, {});
+    expect(approve.status).toBe(409);
+    expect(approve.body.error?.code).toBe("SOURCE_UNAVAILABLE");
+  });
+
+  it("keeps concurrent idempotent creates on the original record", async () => {
+    const { call, db } = await fixture();
+    let arrived = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    db.beforeBatch = async () => {
+      arrived += 1;
+      if (arrived === 2) release();
+      await gate;
+    };
+    const [first, second] = await Promise.all([
+      call("/agent/memory/entries", { title: "race", body: "same", message_id: "m-race-create" }),
+      call("/agent/memory/entries", { title: "race", body: "same", message_id: "m-race-create" }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 201]);
+    const ids = [first.body.entry?.id ?? first.body.entry_id, second.body.entry?.id ?? second.body.entry_id];
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    expect([first.body.duplicate === true, second.body.duplicate === true].filter(Boolean)).toHaveLength(1);
+  });
+
+  it("keeps concurrent idempotent link requests on the original link", async () => {
+    const { call, db, createSharedEntry } = await fixture();
+    const entryId = await createSharedEntry();
+    let arrived = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    db.beforeBatch = async () => {
+      arrived += 1;
+      if (arrived === 2) release();
+      await gate;
+    };
+    const [first, second] = await Promise.all([
+      call("/agent/memory/links", { entry_id: entryId, message_id: "m-race-link" }, { agent: "b" }),
+      call("/agent/memory/links", { entry_id: entryId, message_id: "m-race-link" }, { agent: "b" }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 201]);
+    const ids = [first.body.link?.id ?? first.body.link_id, second.body.link?.id ?? second.body.link_id];
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    expect([first.body.duplicate === true, second.body.duplicate === true].filter(Boolean)).toHaveLength(1);
+  });
+
+  it("keeps concurrent idempotent containment counts on the original batch", async () => {
+    const { call, db, createSharedEntry } = await fixture();
+    const entryId = await createSharedEntry();
+    const linkId = await activateLink(call, entryId);
+    let arrived = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    db.beforeBatch = async () => {
+      arrived += 1;
+      if (arrived === 2) release();
+      await gate;
+    };
+    const options = {
+      method: "DELETE",
+      headers: { "If-Match": "1" },
+    };
+    const [first, second] = await Promise.all([
+      call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}?message_id=m-race-delete&revoke_links=1`, {}, options),
+      call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}?message_id=m-race-delete&revoke_links=1`, {}, options),
+    ]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect([first.body.revoked_links, second.body.revoked_links]).toEqual([1, 1]);
+    const duplicates = [first, second].map((response) =>
+      (response.body as unknown as { event?: { duplicate?: boolean } }).event?.duplicate === true);
+    expect(duplicates.filter(Boolean)).toHaveLength(1);
+    const link = db.sqlite.prepare("SELECT state FROM memory_entry_links WHERE id = ?").get(linkId) as { state: string };
+    expect(link.state).toBe("revoked");
+  });
+
+  it("encodes non-Latin1 since values in entry cursors", async () => {
+    const { call } = await fixture();
+    for (const title of ["one", "two"]) {
+      const created = await call("/agent/memory/entries", { title, body: "b" }, { agent: "a" });
+      expect(created.status).toBe(201);
+    }
+    const since = encodeURIComponent("1中");
+    const first = await call(`/api/v1/projects/${PRJ_A}/memory/entries?since=${since}&limit=1`, {}, { method: "GET" });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.next_cursor).toBeTruthy();
+    const second = await call(
+      `/api/v1/projects/${PRJ_A}/memory/entries?since=${since}&limit=1&cursor=${first.body.next_cursor}`,
+      {},
+      { method: "GET" },
+    );
+    expect(second.status, JSON.stringify(second.body)).toBe(200);
+    expect(second.body.entries).toHaveLength(1);
+  });
+
+  it("rejects orphan links with a non-null source project", async () => {
+    const { db } = await fixture();
+    expect(() => db.sqlite.exec(`INSERT INTO memory_entry_links
+      (id, entry_id, from_project_id, to_project_id, requested_by_type, requested_by_id, requested_at)
+      VALUES ('ml_orphan', NULL, '${PRJ_A}', '${PRJ_B}', 'agent', 'x', '2026-01-01T00:00:00.000Z')`))
+      .toThrow(/entry project/);
   });
 });

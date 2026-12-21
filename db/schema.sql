@@ -520,7 +520,7 @@ END;
 CREATE TRIGGER trg_memory_link_source_guard_insert
 BEFORE INSERT ON memory_entry_links
 FOR EACH ROW WHEN NEW.from_project_id IS NOT NULL
-  AND (SELECT project_id FROM memory_entries WHERE id = NEW.entry_id) <> NEW.from_project_id
+  AND (SELECT project_id FROM memory_entries WHERE id = NEW.entry_id) IS NOT NEW.from_project_id
 BEGIN
   SELECT RAISE(ABORT, 'memory_entry_links.from_project_id must match the entry project');
 END;
@@ -528,7 +528,7 @@ END;
 CREATE TRIGGER trg_memory_link_source_guard_update
 BEFORE UPDATE OF entry_id, from_project_id ON memory_entry_links
 FOR EACH ROW WHEN NEW.from_project_id IS NOT NULL AND NEW.entry_id IS NOT NULL
-  AND (SELECT project_id FROM memory_entries WHERE id = NEW.entry_id) <> NEW.from_project_id
+  AND (SELECT project_id FROM memory_entries WHERE id = NEW.entry_id) IS NOT NEW.from_project_id
 BEGIN
   SELECT RAISE(ABORT, 'memory_entry_links.from_project_id must match the entry project');
 END;

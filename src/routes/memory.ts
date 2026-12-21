@@ -7,9 +7,13 @@ import {
   createEntry,
   deleteEntry,
   findExistingProjectEvent,
+  linkSummary,
   listEntries,
   listLinks,
+  listPointers,
   loadEntry,
+  pointerLinkView,
+  readPointer,
   rejectLink,
   requestLink,
   revokeLink,
@@ -44,6 +48,15 @@ function expectedVersion(c: Context<AppEnv>): number {
   if (!Number.isInteger(value) || value < 1) {
     throw new HttpError(400, "INVALID_ARGUMENT", "If-Match must be a memory entry version");
   }
+  return value;
+}
+
+function queryMessageId(c: Context<AppEnv>): string | null {
+  const raw = c.req.query("message_id");
+  if (raw === undefined) return null;
+  const value = raw.trim();
+  if (!value) return null;
+  if (value.length > 200) throw new HttpError(400, "INVALID_ARGUMENT", "message_id must be at most 200 characters");
   return value;
 }
 
@@ -145,7 +158,7 @@ memoryRoutes.post("/projects/:pid/memory/entries", requireUser, requireProjectMe
     sourceCardId: body.source_card_id ?? null,
     messageId: body.message_id ?? null,
   });
-  return c.json({ entry: result.entry, ...result.event }, 201);
+  return c.json({ entry: result.entry, ...result.event }, result.event.duplicate ? 200 : 201);
 });
 
 memoryRoutes.delete("/projects/:pid/memory/entries/:eid", requireUser, requireProjectMember, async (c) => {
@@ -153,7 +166,7 @@ memoryRoutes.delete("/projects/:pid/memory/entries/:eid", requireUser, requirePr
   const actor = humanActor(c);
   const version = expectedVersion(c);
   const revokeLinks = ["1", "true"].includes((c.req.query("revoke_links") ?? "").toLowerCase());
-  const messageId = c.req.query("message_id") ?? null;
+  const messageId = queryMessageId(c);
 
   if (messageId) {
     const previous = await findExistingProjectEvent(c, project.id, messageId);
@@ -213,6 +226,30 @@ memoryRoutes.get("/projects/:pid/memory/links", requireUser, requireProjectMembe
   return c.json({ project_id: project.id, links: await listLinks(c.env.DB, project.id) });
 });
 
+/** 入向指针列表：目标项目任意成员可见，只返回元数据与标题。 */
+memoryRoutes.get("/projects/:pid/memory/pointers", requireUser, requireProjectMember, async (c) => {
+  const project = c.get("project");
+  const pointers = await listPointers(c.env.DB, project.id);
+  return c.json({
+    project_id: project.id,
+    pointers: pointers.map(({ link, entry }) => ({
+      link_id: link.id,
+      entry_id: entry.id,
+      title: entry.title,
+      source_deleted: entry.source_deleted,
+      from_project_id: link.from_project_id,
+      activated_at: link.target_approved_at,
+    })),
+  });
+});
+
+/** 读取生效快照正文：仅目标项目成员且链接 state='active'。 */
+memoryRoutes.get("/projects/:pid/memory/pointers/:lid", requireUser, requireProjectMember, async (c) => {
+  const project = c.get("project");
+  const { link, entry } = await readPointer(c.env.DB, project.id, c.req.param("lid"));
+  return c.json({ link: pointerLinkView(link), entry });
+});
+
 /** 发起申请；pid 是**目标**项目（要引入这条记忆的项目）。 */
 memoryRoutes.post("/projects/:pid/memory/links", requireUser, requireProjectMember, async (c) => {
   const project = c.get("project");
@@ -230,7 +267,7 @@ memoryRoutes.post("/projects/:pid/memory/links", requireUser, requireProjectMemb
     actor,
     messageId: body.message_id ?? null,
   });
-  return c.json({ link: result.link, ...result.event }, 201);
+  return c.json({ link: linkSummary(result.link), ...result.event }, result.event.duplicate ? 200 : 201);
 });
 
 /** 确认链接：pid 决定是哪一侧（源项目 / 目标项目），两侧都确认才 active。 */
@@ -254,7 +291,7 @@ memoryRoutes.post("/projects/:pid/memory/links/:lid/approve", requireUser, requi
     actor,
     messageId: body.message_id ?? null,
   });
-  return c.json({ link: result.link, ...result.event });
+  return c.json({ link: linkSummary(result.link), ...result.event });
 });
 
 memoryRoutes.post("/projects/:pid/memory/links/:lid/reject", requireUser, requireProjectMember, async (c) => {
@@ -277,7 +314,7 @@ memoryRoutes.post("/projects/:pid/memory/links/:lid/reject", requireUser, requir
     reason: body.reason ?? null,
     messageId: body.message_id ?? null,
   });
-  return c.json({ link: result.link, ...result.event });
+  return c.json({ link: linkSummary(result.link), ...result.event });
 });
 
 /** 撤销可由源项目或目标项目执行：源项目删除后 from_project_id 为 NULL，此时只剩目标项目。 */
@@ -304,5 +341,5 @@ memoryRoutes.post("/projects/:pid/memory/links/:lid/revoke", requireUser, requir
     reason: body.reason ?? null,
     messageId: body.message_id ?? null,
   });
-  return c.json({ link: result.link, ...result.event });
+  return c.json({ link: linkSummary(result.link), ...result.event });
 });

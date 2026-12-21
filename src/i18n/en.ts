@@ -30,7 +30,7 @@ export const en = {
   "error.LAST_OWNER": "Cannot demote or remove the last project owner",
   "error.SINGLE_OWNER": "A project has exactly one owner; transfer ownership instead",
   "error.CURRENT_PASSWORD_INCORRECT": "Current password is incorrect",
-  "error.VERSION_CONFLICT": "Card was modified by another actor",
+  "error.VERSION_CONFLICT": "The resource was modified by another actor",
   "error.ILLEGAL_TRANSITION": "Illegal state transition",
   "error.PRECONDITION_REQUIRED": "If-Match header is required",
   "error.ROUND_LIMIT": "Card has reached the maximum number of rounds",
@@ -71,7 +71,7 @@ export const en = {
   "error.ADMIN_ACTION_STATE": "Admin action is not allowed in the current card state",
   "error.NEGOTIATION_OPEN": "An open negotiation session already exists; accept the proposal instead",
   "error.CREDENTIAL_SCOPE_MISMATCH": "This agent token is bound to another project",
-  "error.QUOTA_EXCEEDED": "The project has reached its agent limit",
+  "error.QUOTA_EXCEEDED": "A quota limit has been reached",
   "error.LOCAL_SLUG_TAKEN": "This slug is already used by another agent in the project",
   "error.UPSTREAM_UNAVAILABLE": "Upstream service is unavailable",
   "error.INTERNAL": "Internal server error",
@@ -97,6 +97,7 @@ export const en = {
 
   "error.SELF_DEAL_COOLDOWN": "Wait for this card’s cooldown before self-dealing.",
 
+  "error.MEMORY_STATE_INVALID": "This memory entry is no longer available.",
   "error.SECRET_DETECTED": "The content looks like it contains a credential and was rejected.",
   "error.NOT_SHAREABLE": "This memory entry is not open for cross-project linking yet.",
   "error.LINK_STATE_INVALID": "The link state changed; reload and retry.",

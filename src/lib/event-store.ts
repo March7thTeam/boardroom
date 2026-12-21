@@ -96,6 +96,24 @@ function sameCommand(row: OutboxRow, command: EventCommand, payload: string, rec
     row.request_hash === (command.requestHash ?? null) && row.created_at === createdAt;
 }
 
+async function findOutboxByMessage(db: D1Database, command: EventCommand): Promise<OutboxRow | null> {
+  if (!command.messageId) return null;
+  // Project-level events (memory) carry card_id = NULL, and SQLite's `= NULL`
+  // never matches, so the replay lookup needs an IS NULL branch.
+  return command.cardId === null
+    ? db.prepare("SELECT * FROM event_outbox WHERE project_id = ?1 AND card_id IS NULL AND message_id = ?2")
+      .bind(command.projectId, command.messageId).first<OutboxRow>()
+    : db.prepare("SELECT * FROM event_outbox WHERE card_id = ?1 AND message_id = ?2")
+      .bind(command.cardId, command.messageId).first<OutboxRow>();
+}
+
+function replayOrConflict(previous: OutboxRow, command: EventCommand): CommittedEvent {
+  if (previous.request_hash !== command.requestHash || previous.actor_id !== command.actorId || previous.actor_type !== command.actorType) {
+    throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
+  }
+  return committed(previous, true);
+}
+
 /**
  * The final mutation is the aggregate CAS. Its changes() immediately controls
  * the receipt insertion. A failed receipt insert rolls back every related write.
@@ -134,19 +152,8 @@ export async function commitCardEvent(
     catch { throw error; }
     if (row && sameCommand(row, command, payload, receipt, createdAt)) return committed(row, false);
     if (command.messageId && command.requestHash) {
-      // Project-level events (memory) carry card_id = NULL, and SQLite's `= NULL`
-      // never matches, so the replay lookup needs an IS NULL branch.
-      const previous = command.cardId === null
-        ? await db.prepare("SELECT * FROM event_outbox WHERE project_id = ?1 AND card_id IS NULL AND message_id = ?2")
-          .bind(command.projectId, command.messageId).first<OutboxRow>()
-        : await db.prepare("SELECT * FROM event_outbox WHERE card_id = ?1 AND message_id = ?2")
-          .bind(command.cardId, command.messageId).first<OutboxRow>();
-      if (previous) {
-        if (previous.request_hash !== command.requestHash || previous.actor_id !== command.actorId || previous.actor_type !== command.actorType) {
-          throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
-        }
-        return committed(previous, true);
-      }
+      const previous = await findOutboxByMessage(db, command);
+      if (previous) return replayOrConflict(previous, command);
     }
     throw error;
   }

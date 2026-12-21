@@ -18,7 +18,8 @@
 - `docs/admin.md`：用户管理接口、SMTP 配置、邮件日志与邀请流程。
 - `docs/consistency.md`：outbox、202 回执、持续 SSE 授权与 0010 升级/回退。
 - `docs/self-deal.md`：自接门槛、GLOBAL 心跳边界、原子判定与 0008/0009 升级。
-- `migrations/`：数据库迁移事实源（`0001_init.sql`、`0002_s2_human_negotiation.sql`、`0003_project_join_requests.sql`、`0004_agent_projects.sql`、`0005_project_archive_meta.sql`、`0006_agent_identity_and_project_credentials.sql`、`0007_single_project_owner.sql`、`0008_solo_self_deal.sql`、`0009_agent_presence.sql`、`0010_consistency_and_credentials.sql`）；`db/schema.sql` 为当前 schema 快照。
+- `docs/memory-spaces-p1.md`：项目记忆空间与跨项目链接 P1（权限、快照归属、删除/撤销语义与验收清单）。
+- `migrations/`：数据库迁移事实源（`0001_init.sql`、`0002_project_admin_role.sql`、`0003_round_ceiling_for_governance_reset.sql`、`0004_memory_spaces.sql`）；`db/schema.sql` 为当前 schema 快照。
 
 ## 快速开始
 
@@ -60,6 +61,7 @@ npm run dev:web   # vite，端口 5173，/api 代理到 8787
 | 协商 | inquiry/proposal/counter/commit、JCS `terms_hash`、HMAC proof、软合同、消息幂等 |
 | 执行 | 执行票据 + 一次性 nonce、项目仓库/workflow 允许列表、lease、GitHub Actions 4 步校验、evidence 记录 |
 | 验收/干预 | human/rule verdict、reject/redirect/takeover/pause/resume、干预审计与影响子树记录 |
+| 记忆空间 | 项目 1:1 记忆空间（条目不可变、密钥扫描、配额）；人类打开 `shareable` 后，目标项目申请跨项目链接，源/目标项目 owner/admin 依次确认并冻结快照；撤销/删除止血、目标项目读取指针、项目级事件与幂等 |
 | 状态机 | `open → engaged → running → review → closed`，8 条迁移校验 |
 | 事件 | BoardDO 单写者 `seq`、D1 `card_events`、SSE 补发/心跳 |
 | 审计 | 哈希链（RFC 8785 JCS + SHA-256）、Cron 每分钟 flush + 协商/票据/租约超时扫描、`audit/verify` |
@@ -107,6 +109,14 @@ npm run dev:web   # vite，端口 5173，/api 代理到 8787
 - `GET /cards/:cid/events`
 - `GET /projects/:pid/events`（SSE）
 - `GET /projects/:pid/audit`、`GET /projects/:pid/audit/verify`、`POST /projects/:pid/audit/flush`
+- `GET /projects/:pid/memory`（记忆概览：空间、条目/链接计数与链接元数据）
+- `GET/POST /projects/:pid/memory/entries`（增量列表 `since`/`cursor`/`limit`；创建条目 `{title, body, tags?, source_card_id?, message_id?}`）
+- `DELETE /projects/:pid/memory/entries/:eid`（需 `If-Match: <version>`；`?revoke_links=1` 原子删除并撤销未结束链接；`?message_id=` 幂等）
+- `POST /projects/:pid/memory/entries/:eid/shareable`（仅条目作者或项目 owner/admin 的人类可改；关闭时批量撤销未结束链接）
+- `GET /projects/:pid/memory/links`（链接元数据，不含冻结快照正文）
+- `POST /projects/:pid/memory/links`（以 `:pid` 为目标项目申请跨项目链接；源条目需 `shareable=1`）
+- `POST /projects/:pid/memory/links/:lid/approve`、`.../reject`、`.../revoke`（项目 owner/admin；按 `:pid` 属于源/目标侧决定确认侧；撤销限 `active`/`pending_target`）
+- `GET /projects/:pid/memory/pointers`、`GET /projects/:pid/memory/pointers/:lid`（目标项目成员查看入向指针；仅 `active` 链接可读取冻结正文）
 
 Agent（`/agent`）：
 
@@ -122,6 +132,11 @@ Agent（`/agent`）：
 - `POST /cards/:cid/runs`（校验指定 GitHub Actions attempt；必须声明至少一条 artifact；空证据返回 `422 EVIDENCE_REQUIRED`，重复哈希的大小冲突返回 `422 INVALID_ARGUMENT`；回传期间卡片变更时拒绝旧结果）
 - `POST/DELETE /cards/:cid/lease`（取/续/释放执行租约）
 - `POST /cards/:cid/close`、`POST /cards/:cid/reopen`（仅自己创建的卡片）
+- `GET /memory`（凭证绑定项目的记忆空间概览；可选 `project_id` 必须与凭证范围一致）
+- `GET/POST /memory/entries`（增量列表与创建条目；写入口径与人类接口一致，始终过密钥扫描与配额）
+- `DELETE /memory/entries/:eid`（需 `If-Match: <version>`；`?revoke_links=1` 原子止血；`?message_id=` 幂等）
+- `POST /memory/links`（向凭证绑定项目引入源条目；源条目需 `shareable=1`，仍须源/目标人类各确认一次）
+- `GET /memory/pointers`、`GET /memory/pointers/:lid`（目标项目 active 成员查看入向指针与读取 `active` 快照正文）
 
 > Agent 只能创建卡片、关闭/重开自己创建的卡片；不能删除卡片，不能操作人类创建的卡片或其他 Agent 的卡片。Agent 写操作同样要求 `If-Match`（close/reopen）。
 

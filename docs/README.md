@@ -16,6 +16,7 @@
 | `docs/AGENT-行为规范-v1.0.md` | 接入 Agent 的团队 | 协商、票据、证据、Issue/PR 分工、红线 |
 | `docs/consistency.md` | 后端 / 运维 / 客户端 | 持久 outbox、202 回执、审计完整边界、SSE 撤权与升级回退 |
 | `docs/self-deal.md` | Agent / 后端 / 运维 | 自接规则、GLOBAL 心跳边界、原子判定与迁移 |
+| `docs/memory-spaces-p1.md` | 后端 / 前端 / Agent 接入 / 评审 | 项目记忆空间 P1：权限矩阵、快照归属、删除/撤销语义、幂等与验收项 |
 | `docs/s2.md` | 后端 / 前端 / Agent 接入 | S2 协商、票据、run 校验、验收、干预与迁移说明 |
 | `docs/admin-action.md` | 后端 / 前端 / 运维 | 项目级/实例级管理员操作：角色、动作矩阵、API、审计事件与不变量 |
 | `docs/projects.md` | 后端 / 前端 / 运维 | 项目生命周期、归档、恢复、永久删除与 slug 规则 |
