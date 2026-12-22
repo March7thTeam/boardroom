@@ -27,7 +27,10 @@ const SECRET_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
   { name: "boardroom_token", pattern: /\bkb(?:t|e)1\.[A-Za-z0-9_-]{8,}/ },
   { name: "github_token", pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
   { name: "github_pat", pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
-  { name: "openai_key", pattern: /\bsk-[A-Za-z0-9]{16,}/ },
+  // 覆盖 OpenAI（sk-…、sk-proj-…）与 Anthropic（sk-ant-…）：密钥体中间可以带连字符。
+  { name: "openai_key", pattern: /\bsk-[A-Za-z0-9_-]{16,}/ },
+  { name: "slack_token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}/ },
+  { name: "google_api_key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   { name: "aws_key", pattern: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: "private_key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
 ];
@@ -292,6 +295,7 @@ export async function findExistingProjectEvent(
   c: Context<AppEnv>,
   projectId: string,
   messageId: string,
+  requestHash?: string,
 ): Promise<Record<string, unknown> | null> {
   const row = await c.env.DB
     .prepare("SELECT * FROM event_outbox WHERE project_id = ?1 AND card_id IS NULL AND message_id = ?2")
@@ -299,7 +303,8 @@ export async function findExistingProjectEvent(
     .first<OutboxRow>();
   if (!row) return null;
   const actor = c.get("agent")?.id ?? c.get("user")?.id;
-  if (row.request_hash && (row.request_hash !== await eventRequestHash(c) || row.actor_id !== actor)) {
+  const expectedHash = requestHash ?? await eventRequestHash(c);
+  if (row.request_hash && (row.request_hash !== expectedHash || row.actor_id !== actor)) {
     throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
   }
   const result = await publishCommitted(c.env, { row, card: null, duplicate: true });
@@ -440,6 +445,10 @@ export async function deleteEntry(
 
   const nextVersion = current.version + 1;
   const now = nowIso();
+  // `revoke_links` 是查询参数，不在 method/path/body 里；显式折进 request hash，
+  // 这样并发重放（先提交了不带 revoke 的删除，后一个 batch 抛瞬错）不会被
+  // commitCardEvent 的 catch 当作同一请求而返回 200 duplicate（规格 §8 要求 409）。
+  const requestHash = await eventRequestHash(c, { revoke_links: Boolean(input.revokeLinks) });
   const update = db
     .prepare("UPDATE memory_entries SET status = 'deleted', version = version + 1, updated_at = ?1 WHERE id = ?2 AND version = ?3 AND status = 'active'")
     .bind(now, input.entryId, input.expectedVersion);
@@ -465,13 +474,14 @@ export async function deleteEntry(
     actorId: input.actor.id,
     payload: { entry_id: input.entryId, space_id: current.space_id, version: nextVersion, revoke_links: Boolean(input.revokeLinks) },
     messageId: input.messageId ?? null,
+    requestHash,
     receipt: { entry_id: input.entryId, version: nextVersion },
     createdAt: now,
   });
   if (!result && input.messageId) {
     // A concurrent identical delete won the CAS gate. Return its receipt so the
     // retry reports the original containment result instead of a stale conflict.
-    const previous = await findExistingProjectEvent(c, current.project_id, input.messageId);
+    const previous = await findExistingProjectEvent(c, current.project_id, input.messageId, requestHash);
     if (previous) {
       if (Boolean(previous.revoke_links) !== Boolean(input.revokeLinks)) {
         throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
@@ -842,31 +852,24 @@ export async function listPointers(
   targetProjectId: string,
 ): Promise<Array<{ link: LinkRow; entry: { id: string; title: string; source_deleted: boolean } }>> {
   // 快照归目标项目：只看目标项目，不再要求读者在源项目里。
-  const links = await db
-    .prepare(`SELECT * FROM memory_entry_links
-      WHERE to_project_id = ?1 AND state = 'active'
-      ORDER BY target_approved_at DESC LIMIT 200`)
+  // 源条目状态走 LEFT JOIN：D1 单条查询最多绑定 100 个参数，而这里最多会
+  // 列出 200 条生效链接，逐个 entry_id 绑进 IN(...) 在 101 条起就会报
+  // `variable number must be between ?1 and ?100`。
+  const rows = await db
+    .prepare(`SELECT l.*, e.status AS source_status
+      FROM memory_entry_links l
+      LEFT JOIN memory_entries e ON e.id = l.entry_id
+      WHERE l.to_project_id = ?1 AND l.state = 'active'
+      ORDER BY l.target_approved_at DESC LIMIT 200`)
     .bind(targetProjectId)
-    .all<LinkRow>();
+    .all<LinkRow & { source_status: string | null }>();
 
-  const ids = links.results
-    .map((link) => link.entry_id)
-    .filter((id): id is string => typeof id === "string");
-  const alive = new Map<string, boolean>();
-  if (ids.length) {
-    const rows = await db
-      .prepare(`SELECT id, status FROM memory_entries WHERE id IN (${ids.map((_, index) => `?${index + 1}`).join(",")})`)
-      .bind(...ids)
-      .all<{ id: string; status: string }>();
-    for (const row of rows.results) alive.set(row.id, row.status === "active");
-  }
-
-  return links.results.map((link) => ({
+  return rows.results.map(({ source_status, ...link }) => ({
     link,
     entry: {
       id: link.entry_id ?? "",
       title: link.frozen_title ?? "",
-      source_deleted: Boolean(link.entry_id) ? !alive.get(link.entry_id!) : true,
+      source_deleted: Boolean(link.entry_id) ? source_status !== "active" : true,
     },
   }));
 }

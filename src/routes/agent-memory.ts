@@ -17,6 +17,7 @@ import {
   type Actor,
 } from "../domain/memory";
 import { HttpError } from "../lib/http-error";
+import { eventRequestHash } from "../lib/event-store";
 import { parseBody } from "../lib/http";
 import { requireAgent } from "../middleware/agent";
 import { assertAgentProjectAccess } from "../domain/agent-projects";
@@ -164,17 +165,13 @@ agentMemoryRoutes.delete("/memory/entries/:eid", requireAgent, async (c) => {
   const entryId = c.req.param("eid");
   const messageId = queryMessageId(c);
   const revokeLinks = ["1", "true"].includes((c.req.query("revoke_links") ?? "").toLowerCase());
+  // `revoke_links` is part of the request hash, so a replay that flips the
+  // containment intent conflicts instead of returning the earlier receipt.
+  const requestHash = await eventRequestHash(c, { revoke_links: revokeLinks });
 
   if (messageId) {
-    const previous = await findExistingProjectEvent(c, projectId, messageId);
-    if (previous) {
-      // Query flags are not part of the request hash: a replay that flips the
-      // containment intent must be a conflict, not a silent no-op receipt.
-      if ((previous.revoke_links ?? false) !== revokeLinks) {
-        throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
-      }
-      return c.json({ ...previous }, 200);
-    }
+    const previous = await findExistingProjectEvent(c, projectId, messageId, requestHash);
+    if (previous) return c.json({ ...previous }, 200);
   }
 
   const result = await deleteEntry(c, { projectId, actor, entryId, expectedVersion: version, messageId, revokeLinks });

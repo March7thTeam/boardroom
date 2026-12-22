@@ -23,6 +23,7 @@ import {
   type LinkRow,
 } from "../domain/memory";
 import { HttpError } from "../lib/http-error";
+import { eventRequestHash } from "../lib/event-store";
 import { parseBody } from "../lib/http";
 import { requireUser } from "../middleware/identity";
 import { requireProjectMember } from "../middleware/project";
@@ -167,18 +168,13 @@ memoryRoutes.delete("/projects/:pid/memory/entries/:eid", requireUser, requirePr
   const version = expectedVersion(c);
   const revokeLinks = ["1", "true"].includes((c.req.query("revoke_links") ?? "").toLowerCase());
   const messageId = queryMessageId(c);
+  // `revoke_links` is part of the request hash, so a replay that flips the
+  // containment intent conflicts instead of returning the earlier receipt.
+  const requestHash = await eventRequestHash(c, { revoke_links: revokeLinks });
 
   if (messageId) {
-    const previous = await findExistingProjectEvent(c, project.id, messageId);
-    if (previous) {
-      // `revoke_links` is a query flag, so it is not part of the request hash.
-      // A replay that changes the containment intent must not be answered with
-      // the earlier receipt: that would report success without revoking.
-      if ((previous.revoke_links ?? false) !== revokeLinks) {
-        throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
-      }
-      return c.json({ ...previous }, 200);
-    }
+    const previous = await findExistingProjectEvent(c, project.id, messageId, requestHash);
+    if (previous) return c.json({ ...previous }, 200);
   }
 
   const result = await deleteEntry(c, {

@@ -58,10 +58,16 @@ class SqliteStatement {
 
   private compile() {
     const values: SqlValue[] = [];
+    let maxIndex = 0;
     const sql = this.sql.replace(/\?(\d+)/g, (_, index: string) => {
-      values.push(this.values[Number(index) - 1]!);
+      const position = Number(index);
+      maxIndex = Math.max(maxIndex, position);
+      values.push(this.values[position - 1]!);
       return "?";
     });
+    // D1 rejects queries that bind more than 100 parameters; node:sqlite has no
+    // such ceiling, so enforce it here or tests miss production failures.
+    if (maxIndex > 100) throw new Error("variable number must be between ?1 and ?100");
     return { statement: this.db.sqlite.prepare(sql), values };
   }
 

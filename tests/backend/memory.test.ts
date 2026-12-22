@@ -832,6 +832,95 @@ describe("project memory spaces (P1) — review regressions", () => {
     expect(second.body.entries).toHaveLength(1);
   });
 
+  it("lists more than 100 inbound pointers without exhausting the D1 parameter cap", async () => {
+    const { call, db, createSharedEntry } = await fixture();
+    const entryId = await createSharedEntry(true);
+    const space = db.sqlite.prepare("SELECT id FROM memory_spaces WHERE project_id = ?").get(PRJ_A) as { id: string };
+    db.sqlite.exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100)
+      INSERT INTO memory_entries
+        (id, space_id, project_id, title, body, body_hash, tags_json, status, version, shareable, created_by_type, created_by_id)
+      SELECT 'me_bulk_' || x, '${space.id}', '${PRJ_A}', 'bulk ' || x, 'body', 'hash', '[]', 'active', 1, 1, 'user', 'u_owner'
+      FROM n`);
+    db.sqlite.exec(`INSERT INTO memory_entry_links
+        (id, entry_id, from_project_id, to_project_id, state, requested_by_type, requested_by_id, requested_at,
+         source_approved_by, source_approved_at, target_approved_by, target_approved_at,
+         frozen_title, frozen_body, frozen_body_hash, frozen_at)
+      VALUES ('ml_bulk_0', '${entryId}', '${PRJ_A}', '${PRJ_B}', 'active', 'agent', 'b-bot', '2026-01-01T00:00:00.000Z',
+        'u_owner', '2026-01-01T00:00:00.000Z', 'u_owner', '2026-01-01T00:00:00.000Z',
+        'Release checklist', 'step 1', 'hash', '2026-01-01T00:00:00.000Z')`);
+    db.sqlite.exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100)
+      INSERT INTO memory_entry_links
+        (id, entry_id, from_project_id, to_project_id, state, requested_by_type, requested_by_id, requested_at,
+         source_approved_by, source_approved_at, target_approved_by, target_approved_at,
+         frozen_title, frozen_body, frozen_body_hash, frozen_at)
+      SELECT 'ml_bulk_' || x, 'me_bulk_' || x, '${PRJ_A}', '${PRJ_B}', 'active', 'agent', 'b-bot', '2026-01-01T00:00:00.000Z',
+        'u_owner', '2026-01-01T00:00:00.000Z', 'u_owner', '2026-01-01T00:00:00.000Z',
+        'bulk ' || x, 'body ' || x, 'hash ' || x, '2026-01-01T00:00:00.000Z' FROM n`);
+
+    const agentView = await call(`/agent/memory/pointers?project_id=${PRJ_B}`, {}, { method: "GET", agent: "b" });
+    expect(agentView.status, JSON.stringify(agentView.body)).toBe(200);
+    expect(agentView.body.pointers).toHaveLength(101);
+    const humanView = await call(`/api/v1/projects/${PRJ_B}/memory/pointers`, {}, { method: "GET", email: "beta@example.test" });
+    expect(humanView.status, JSON.stringify(humanView.body)).toBe(200);
+    expect(humanView.body.pointers).toHaveLength(101);
+    expect(humanView.body.pointers!.find((pointer) => pointer.entry_id === entryId)).toMatchObject({ source_deleted: false });
+  });
+
+  it("detects common provider credential formats", async () => {
+    const { call } = await fixture();
+    const samples: Array<[string, string]> = [
+      ["classic sk", "sk-abcdefghijklmnop1234"],
+      ["openai project", "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx"],
+      ["anthropic", "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWx"],
+      ["slack", "xoxb-123456789012-1234567890123-AbCdEfGhIjKl"],
+      ["google api", "AIzaSyA1234567890abcdefghijklmnopqrstuv"],
+    ];
+    for (const [label, secret] of samples) {
+      const rejected = await call("/agent/memory/entries", { title: `note ${label}`, body: `value: ${secret}` }, { agent: "a" });
+      expect(rejected.status, `${label}: ${JSON.stringify(rejected.body)}`).toBe(422);
+      expect(rejected.body.error?.code).toBe("SECRET_DETECTED");
+    }
+  });
+
+  it("rejects a revoke_links replay when the earlier delete committed without containment", async () => {
+    const { call, db, createSharedEntry } = await fixture();
+    const entryId = await createSharedEntry();
+    const linkId = await activateLink(call, entryId);
+
+    const originalBatch = db.batch.bind(db);
+    let resolvePlainSeen: () => void = () => {};
+    let resolveContainSeen: () => void = () => {};
+    let resolvePlainCommitted: () => void = () => {};
+    const plainSeen = new Promise<void>((resolve) => { resolvePlainSeen = resolve; });
+    const containSeen = new Promise<void>((resolve) => { resolveContainSeen = resolve; });
+    const plainCommitted = new Promise<void>((resolve) => { resolvePlainCommitted = resolve; });
+    // The containment batch is the one carrying the bulk link revocation (4 statements).
+    db.batch = async (statements) => {
+      if (statements.length === 4) {
+        resolveContainSeen();
+        await plainSeen;       // both requests passed the route replay check
+        await plainCommitted;  // the plain delete has committed
+        throw new Error("injected D1 transient error");
+      }
+      resolvePlainSeen();
+      await containSeen;
+      const result = await originalBatch(statements);
+      resolvePlainCommitted();
+      return result;
+    };
+
+    const options = { method: "DELETE", headers: { "If-Match": "1" } };
+    const [plain, contain] = await Promise.all([
+      call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}?message_id=m-batch&revoke_links=0`, {}, options),
+      call(`/api/v1/projects/${PRJ_A}/memory/entries/${entryId}?message_id=m-batch&revoke_links=1`, {}, options),
+    ]);
+    expect(plain.status, JSON.stringify(plain.body)).toBe(200);
+    expect(contain.status, JSON.stringify(contain.body)).toBe(409);
+    expect(contain.body.error?.code).toBe("CONFLICT");
+    const link = db.sqlite.prepare("SELECT state FROM memory_entry_links WHERE id = ?").get(linkId) as { state: string };
+    expect(link.state, "failed containment must not be reported as applied").toBe("active");
+  });
+
   it("rejects orphan links with a non-null source project", async () => {
     const { db } = await fixture();
     expect(() => db.sqlite.exec(`INSERT INTO memory_entry_links
