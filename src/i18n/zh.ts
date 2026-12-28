@@ -31,7 +31,7 @@ export const zh: Record<keyof typeof en, string> = {
   "error.LAST_OWNER": "不能降级或移除最后一个项目 owner",
   "error.SINGLE_OWNER": "每个项目只能有一个所有者，请使用「转让所有权」",
   "error.CURRENT_PASSWORD_INCORRECT": "当前密码不正确",
-  "error.VERSION_CONFLICT": "卡片已被其他操作更新",
+  "error.VERSION_CONFLICT": "资源已被其他操作更新",
   "error.ILLEGAL_TRANSITION": "非法的状态迁移",
   "error.PRECONDITION_REQUIRED": "写操作必须携带 If-Match",
   "error.ROUND_LIMIT": "卡片已达到最大轮次",
@@ -72,7 +72,7 @@ export const zh: Record<keyof typeof en, string> = {
   "error.ADMIN_ACTION_STATE": "当前卡片状态不允许该管理员操作",
   "error.NEGOTIATION_OPEN": "当前轮次已有进行中的协商，请直接接受提案",
   "error.CREDENTIAL_SCOPE_MISMATCH": "该 Agent 令牌只能用于签发它的项目",
-  "error.QUOTA_EXCEEDED": "项目的 Agent 数量已达上限",
+  "error.QUOTA_EXCEEDED": "已达到配额上限",
   "error.LOCAL_SLUG_TAKEN": "该标识已被本项目中的其他 Agent 使用",
   "error.UPSTREAM_UNAVAILABLE": "上游服务暂不可用",
   "error.INTERNAL": "服务器内部错误",
@@ -97,5 +97,13 @@ export const zh: Record<keyof typeof en, string> = {
   "error.PASSWORD_CHANGE_REQUIRED": "请先修改临时密码，再访问应用。",
 
   "error.SELF_DEAL_COOLDOWN": "请等待卡片冷静期结束后再自接。",
+
+  "error.MEMORY_STATE_INVALID": "该记忆条目已不可用。",
+  "error.SECRET_DETECTED": "内容疑似包含凭据，已拒绝写入；请移除后重试。",
+  "error.NOT_SHAREABLE": "该记忆未开放跨项目链接，需由作者或项目 owner/admin 先打开。",
+  "error.LINK_STATE_INVALID": "链接状态已变化，请刷新后重试。",
+  "error.LINK_REVOKED": "该跨项目链接已被撤销。",
+  "error.LINK_INACTIVE": "该跨项目链接尚未生效或已失效。",
+  "error.SOURCE_UNAVAILABLE": "源记忆条目已不可用。",
 
 };

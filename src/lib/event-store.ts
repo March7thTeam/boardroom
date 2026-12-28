@@ -68,20 +68,29 @@ const CARD_COLUMNS: Array<keyof CardRow> = [
   "created_by_type", "created_by_id", "created_at", "updated_at",
 ];
 const CARD_SNAPSHOT = `SELECT json_object(${CARD_COLUMNS.map((key) => `'${key}', c.${key}`).join(",")}) FROM cards c WHERE c.id = ?3 AND c.project_id = ?2`;
-const requestHashes = new WeakMap<object, Promise<string>>();
+const requestBases = new WeakMap<object, Promise<{ method: string; path: string; actor: string; body: unknown }>>();
 
-/** Only a digest of request semantics is retained; never persist auth headers. */
-export function eventRequestHash(c: Context<AppEnv>): Promise<string> {
-  let hash = requestHashes.get(c);
-  if (!hash) {
-    hash = (async () => {
+async function requestBase(c: Context<AppEnv>): Promise<{ method: string; path: string; actor: string; body: unknown }> {
+  let base = requestBases.get(c);
+  if (!base) {
+    base = (async () => {
       const body: unknown = await c.req.json().catch(() => null);
       const actor = c.get("agent")?.id ?? c.get("user")?.id ?? "system";
-      return sha256Hex(canonicalize({ method: c.req.method, path: c.req.path, actor, body })!);
+      return { method: c.req.method, path: c.req.path, actor, body };
     })();
-    requestHashes.set(c, hash);
+    requestBases.set(c, base);
   }
-  return hash;
+  return base;
+}
+
+/**
+ * Only a digest of request semantics is retained; never persist auth headers.
+ * `extra` folds query-level semantics (e.g. `revoke_links`) into the digest;
+ * requests that pass nothing keep the same hash as before.
+ */
+export async function eventRequestHash(c: Context<AppEnv>, extra?: unknown): Promise<string> {
+  const base = await requestBase(c);
+  return sha256Hex(canonicalize(extra === undefined ? base : { ...base, extra })!);
 }
 
 function committed(row: OutboxRow, duplicate: boolean): CommittedEvent {
@@ -94,6 +103,24 @@ function sameCommand(row: OutboxRow, command: EventCommand, payload: string, rec
     row.actor_type === command.actorType && row.actor_id === command.actorId &&
     row.payload_json === payload && row.receipt_json === receipt &&
     row.request_hash === (command.requestHash ?? null) && row.created_at === createdAt;
+}
+
+async function findOutboxByMessage(db: D1Database, command: EventCommand): Promise<OutboxRow | null> {
+  if (!command.messageId) return null;
+  // Project-level events (memory) carry card_id = NULL, and SQLite's `= NULL`
+  // never matches, so the replay lookup needs an IS NULL branch.
+  return command.cardId === null
+    ? db.prepare("SELECT * FROM event_outbox WHERE project_id = ?1 AND card_id IS NULL AND message_id = ?2")
+      .bind(command.projectId, command.messageId).first<OutboxRow>()
+    : db.prepare("SELECT * FROM event_outbox WHERE card_id = ?1 AND message_id = ?2")
+      .bind(command.cardId, command.messageId).first<OutboxRow>();
+}
+
+function replayOrConflict(previous: OutboxRow, command: EventCommand): CommittedEvent {
+  if (previous.request_hash !== command.requestHash || previous.actor_id !== command.actorId || previous.actor_type !== command.actorType) {
+    throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
+  }
+  return committed(previous, true);
 }
 
 /**
@@ -134,14 +161,8 @@ export async function commitCardEvent(
     catch { throw error; }
     if (row && sameCommand(row, command, payload, receipt, createdAt)) return committed(row, false);
     if (command.messageId && command.requestHash) {
-      const previous = await db.prepare("SELECT * FROM event_outbox WHERE card_id = ?1 AND message_id = ?2")
-        .bind(command.cardId, command.messageId).first<OutboxRow>();
-      if (previous) {
-        if (previous.request_hash !== command.requestHash || previous.actor_id !== command.actorId || previous.actor_type !== command.actorType) {
-          throw new HttpError(409, "CONFLICT", "message_id already belongs to a different request");
-        }
-        return committed(previous, true);
-      }
+      const previous = await findOutboxByMessage(db, command);
+      if (previous) return replayOrConflict(previous, command);
     }
     throw error;
   }
