@@ -811,7 +811,9 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
                             }}
                           >
                             <div className="crumb-menu-item-main">
-                              <span className="crumb-menu-item-title">{p.name}</span>
+                              <span className="crumb-menu-item-title">
+                                <span>{p.name}</span>
+                              </span>
                               <code className="crumb-menu-item-code">{p.slug}</code>
                             </div>
                             <div className="crumb-menu-item-right">

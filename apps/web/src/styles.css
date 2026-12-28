@@ -421,12 +421,28 @@ textarea:focus-visible {
 }
 
 .crumb-menu-item-title {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   max-width: 100%;
   font-weight: 550;
+  white-space: nowrap;
+}
+
+.crumb-menu-item-title > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.crumb-menu-item-title > svg {
+  flex-shrink: 0;
+}
+
+.crumb-menu-list .badge {
+  gap: 6px;
 }
 
 .crumb-menu-item-code {
