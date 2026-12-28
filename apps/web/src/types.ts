@@ -376,3 +376,109 @@ export type SseResyncFrame = {
 export type SseFrame = SseHelloFrame | SseEventFrame | SseResyncFrame;
 
 export type ConnectionStatus = "connected" | "reconnecting" | "offline";
+
+export type MemoryActorType = "agent" | "user" | "system";
+
+export type MemorySpace = {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: string;
+};
+
+export type MemoryEntry = {
+  id: string;
+  space_id: string;
+  project_id: string;
+  title: string;
+  body: string;
+  tags: string[];
+  status: "active" | "deleted";
+  version: number;
+  shareable: boolean;
+  source_card_id: string | null;
+  created_by: {
+    type: MemoryActorType;
+    id: string;
+  };
+  created_at: string;
+  updated_at: string;
+};
+
+export type MemoryLinkState =
+  | "pending_source"
+  | "pending_target"
+  | "active"
+  | "rejected"
+  | "revoked";
+
+export type MemoryLink = {
+  id: string;
+  entry_id: string | null;
+  from_project_id: string | null;
+  to_project_id: string;
+  state: MemoryLinkState;
+  requested_by_type: MemoryActorType;
+  requested_by_id: string;
+  requested_at: string;
+  source_approved_by: string | null;
+  source_approved_at: string | null;
+  target_approved_by: string | null;
+  target_approved_at: string | null;
+  rejected_by: string | null;
+  rejected_at: string | null;
+  rejected_reason: string | null;
+  revoked_by: string | null;
+  revoked_at: string | null;
+};
+
+export type MemoryPointer = {
+  link_id: string;
+  entry_id: string;
+  title: string;
+  source_deleted: boolean;
+  from_project_id: string | null;
+  activated_at: string | null;
+};
+
+export type MemoryPointerLink = {
+  id: string;
+  entry_id: string | null;
+  from_project_id: string | null;
+  to_project_id: string;
+  state: MemoryLinkState;
+  activated_at: string | null;
+};
+
+export type MemoryPointerSnapshot = {
+  link: MemoryPointerLink;
+  entry: {
+    id: string;
+    title: string;
+    body: string;
+    body_hash: string;
+    source_deleted: boolean;
+    source_missing: boolean;
+  };
+};
+
+export type MemoryWriteReceipt = {
+  seq: number | null;
+  event_id?: string;
+  event_pending?: boolean;
+  duplicate?: boolean;
+};
+
+export type MemoryOverviewResponse = {
+  project_id: string;
+  space: MemorySpace | null;
+  entry_count: number;
+  link_count: number;
+  links: MemoryLink[];
+};
+
+export type MemoryEntriesResponse = {
+  entries: MemoryEntry[];
+  next_cursor: string | null;
+  has_more: boolean;
+};

@@ -9,6 +9,7 @@ import {
   getConnectionMeta,
 } from "./components/statusMeta";
 import {
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -41,6 +42,7 @@ import { AgentsModal } from "./components/AgentsModal";
 import { ProjectParticipantsPanel } from "./components/ProjectParticipantsPanel";
 import { InstanceRoleBadge, ProjectRoleBadge } from "./components/RoleBadges";
 import { ArchivedProjectsPanel } from "./components/ArchivedProjectsPanel";
+import { MemoryPanel } from "./components/MemoryPanel";
 import { FloatingWindow } from "./components/FloatingWindow";
 import { ProjectTokenNotice } from "./components/ProjectTokenNotice";
 import { ProjectSettingsModal } from "./components/ProjectSettingsModal";
@@ -67,6 +69,7 @@ type DialogWindowKey =
   | "newProject"
   | "agents"
   | "projectSettings"
+  | "memory"
   | "admin"
   | `card:${string}`;
 
@@ -118,6 +121,7 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
   const selectedCardId =
     activeTabId === "board" ||
     activeTabId === "admin" ||
+    activeTabId === "memory" ||
     activeTabId === "projectSettings"
       ? null
       : activeTabId;
@@ -125,7 +129,13 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
   const resetProjectWorkspaceTabs = () => {
     setOpenTabs((prev) => (prev.includes("admin") ? ["board", "admin"] : ["board"]));
     setOpenWindows((prev) =>
-      prev.filter((k) => !k.startsWith("card:") && k !== "projectSettings" && k !== "newCard"),
+      prev.filter(
+        (k) =>
+          !k.startsWith("card:") &&
+          k !== "projectSettings" &&
+          k !== "newCard" &&
+          k !== "memory",
+      ),
     );
     setActiveTabId("board");
   };
@@ -172,6 +182,16 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
     setActiveTabId("projectSettings");
   };
 
+  const handleOpenMemoryTab = () => {
+    setLeftDock(null);
+    if (openWindows.includes("memory")) {
+      focusWindow("memory");
+      return;
+    }
+    setOpenTabs((prev) => (prev.includes("memory") ? prev : [...prev, "memory"]));
+    setActiveTabId("memory");
+  };
+
   const handleCloseTab = (tabId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (tabId === "board") return;
@@ -206,7 +226,9 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
         ? "admin"
         : tabId === "projectSettings"
           ? "projectSettings"
-          : (`card:${tabId}` as const);
+          : tabId === "memory"
+            ? "memory"
+            : (`card:${tabId}` as const);
     if (spawnPos) {
       setWindowSpawnPos((prev) => ({
         ...prev,
@@ -230,7 +252,9 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
         ? "admin"
         : tabId === "projectSettings"
           ? "projectSettings"
-          : (`card:${tabId}` as const);
+          : tabId === "memory"
+            ? "memory"
+            : (`card:${tabId}` as const);
     closeWindow(winKey);
     setOpenTabs((prev) => {
       const filtered = prev.filter((id) => id !== tabId);
@@ -1003,6 +1027,22 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
                 <span className="rail-badge">{participantsCount}</span>
               </button>
             )}
+
+            {selectedProjectId && (
+              <button
+                type="button"
+                className={`rail-btn ${
+                  activeTabId === "memory" || openWindows.includes("memory")
+                    ? "is-active"
+                    : ""
+                }`}
+                onClick={handleOpenMemoryTab}
+                title={t("app.dockMemory")}
+                aria-label={t("app.dockMemory")}
+              >
+                <BookOpen size={16} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           <div className="rail-group rail-group-bottom">
@@ -1453,6 +1493,66 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
                     );
                   }
 
+                  if (tabId === "memory") {
+                    if (!selectedProjectId) return null;
+                    const isActive = activeTabId === "memory";
+                    const isDragging = tabDragUi?.tabId === "memory";
+                    const dropSide =
+                      tabDragUi?.overTabId === "memory"
+                        ? tabDragUi.insertPos
+                        : windowDockHover?.overTabId === "memory"
+                          ? windowDockHover.insertPos
+                          : null;
+                    return (
+                      <div
+                        key="memory"
+                        role="tab"
+                        tabIndex={0}
+                        data-tab-id="memory"
+                        aria-selected={isActive}
+                        className={`editor-tab editor-doc-tab ${
+                          isActive ? "is-active" : ""
+                        } ${isDragging ? "is-dragging" : ""} ${
+                          dropSide ? `drop-${dropSide}` : ""
+                        }`}
+                        onPointerDown={(e) => handleTabPointerDown("memory", true, e)}
+                        onClick={() => {
+                          if (suppressTabClickRef.current) return;
+                          setActiveTabId("memory");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setActiveTabId("memory");
+                          }
+                        }}
+                      >
+                        <BookOpen size={12} aria-hidden="true" />
+                        <span className="editor-tab-title">{t("app.tabMemory")}</span>
+                        <span className="editor-tab-actions">
+                          <button
+                            type="button"
+                            className="editor-tab-action editor-tab-detach"
+                            onClick={(e) => handleDetachTab("memory", undefined, e)}
+                            aria-label={t("app.detachTab")}
+                            title={t("app.detachTab")}
+                          >
+                            <ExternalLink size={10} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="editor-tab-action editor-tab-close"
+                            onClick={(e) => handleCloseTab("memory", e)}
+                            aria-label={t("app.closeTab")}
+                            title={t("app.closeTab")}
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  }
+
                   if (tabId === "admin") {
                     if (user.role !== "admin") return null;
                     const isActive = activeTabId === "admin";
@@ -1664,6 +1764,18 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
                     projectId={currentProject.id}
                     onClose={() => handleCloseTab("projectSettings")}
                     onArchived={handleProjectArchived}
+                  />
+                </div>
+              ) : activeTabId === "memory" && currentProject ? (
+                <div className="editor-card-tab-viewport">
+                  <MemoryPanel
+                    projectId={currentProject.id}
+                    projectRole={currentProject.role}
+                    currentUserId={user.id}
+                    projects={projects}
+                    members={membersQuery.data?.members ?? []}
+                    agentNameMap={agentNameMap}
+                    onClose={() => handleCloseTab("memory")}
                   />
                 </div>
               ) : activeTabId === "admin" && user.role === "admin" ? (
@@ -1943,6 +2055,57 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
           );
         }
 
+        if (winKey === "memory" && currentProject) {
+          const spawn = windowSpawnPos[winKey];
+          return (
+            <FloatingWindow
+              key="memory"
+              id="window-memory"
+              title={t("app.tabMemory")}
+              icon={<BookOpen size={14} aria-hidden="true" />}
+              initialWidth={860}
+              initialHeight={620}
+              initialX={spawn?.x}
+              initialY={spawn?.y}
+              zIndex={zIndex}
+              onFocus={() => focusWindow("memory")}
+              onClose={() => closeWindow("memory")}
+              onDock={() => handleDockWindowToTab("memory")}
+              dockLabel={t("app.dockToTab")}
+              onMoveDrag={(cx, cy) => {
+                const target = inspectTabTargetAtPoint(cx, cy, "memory");
+                setWindowDockHover(
+                  target.inDockZone
+                    ? {
+                        tabId: "memory",
+                        overTabId: target.overTabId,
+                        insertPos: target.insertPos,
+                      }
+                    : null,
+                );
+              }}
+              onMoveEnd={(cx, cy) => {
+                const target = inspectTabTargetAtPoint(cx, cy, "memory");
+                setWindowDockHover(null);
+                if (target.inDockZone) {
+                  handleDockWindowToTab("memory", target.overTabId, target.insertPos);
+                }
+              }}
+            >
+              <MemoryPanel
+                windowed
+                projectId={currentProject.id}
+                projectRole={currentProject.role}
+                currentUserId={user.id}
+                projects={projects}
+                members={membersQuery.data?.members ?? []}
+                agentNameMap={agentNameMap}
+                onClose={() => closeWindow("memory")}
+              />
+            </FloatingWindow>
+          );
+        }
+
         if (winKey === "agents" && selectedProjectId && currentProject) {
           return (
             <FloatingWindow
@@ -2102,6 +2265,11 @@ function BoardApp({ user }: { user: UserProfile }): React.ReactElement {
             <>
               <Shield size={12} />
               <span>{t("app.tabAdmin")}</span>
+            </>
+          ) : tabDragUi.tabId === "memory" ? (
+            <>
+              <BookOpen size={12} />
+              <span>{t("app.tabMemory")}</span>
             </>
           ) : (
             <>

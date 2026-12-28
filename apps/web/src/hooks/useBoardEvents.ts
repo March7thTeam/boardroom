@@ -91,6 +91,7 @@ export function useBoardEvents({
     let invalidateTimer: number | null = null;
     let pendingCardIds = new Set<string>();
     let invalidateAllCards = false;
+    let invalidateMemory = false;
     let retryAttempt = 0;
 
     // Initialize seq from storage or latest board snapshot
@@ -102,10 +103,16 @@ export function useBoardEvents({
     lastAppliedSeqRef.current = initialSeq;
     setCurrentSeq(initialSeq);
 
-    const scheduleBoardRefresh = (cardId?: string | null) => {
+    const scheduleBoardRefresh = (
+      cardId?: string | null,
+      options?: { memory?: boolean; allCards?: boolean },
+    ) => {
+      if (options?.memory) {
+        invalidateMemory = true;
+      }
       if (cardId) {
         pendingCardIds.add(cardId);
-      } else {
+      } else if (options?.allCards !== false) {
         invalidateAllCards = true;
       }
       if (invalidateTimer !== null) {
@@ -120,9 +127,11 @@ export function useBoardEvents({
           queryClient,
           projectId,
           invalidateAllCards ? null : pendingCardIds,
+          { memory: invalidateMemory },
         );
         pendingCardIds.clear();
         invalidateAllCards = false;
+        invalidateMemory = false;
       }, 80);
     };
 
@@ -173,7 +182,7 @@ export function useBoardEvents({
               writeStoredSeq(projectId, serverSeq);
               setCurrentSeq(serverSeq);
               if (hadGap) {
-                scheduleBoardRefresh();
+                scheduleBoardRefresh(undefined, { memory: true, allCards: true });
               }
             } else {
               setCurrentSeq(lastAppliedSeqRef.current);
@@ -189,7 +198,7 @@ export function useBoardEvents({
             writeStoredSeq(projectId, fromSeq);
             setCurrentSeq(fromSeq);
           }
-          scheduleBoardRefresh();
+          scheduleBoardRefresh(undefined, { memory: true, allCards: true });
           return;
         }
 
@@ -204,7 +213,12 @@ export function useBoardEvents({
             writeStoredSeq(projectId, seq);
             setCurrentSeq(seq);
           }
-          scheduleBoardRefresh(frame.e?.card_id ?? null);
+          const eventType = typeof frame.e?.type === "string" ? frame.e.type : "";
+          const isMemoryEvent = eventType.startsWith("memory.");
+          scheduleBoardRefresh(frame.e?.card_id ?? null, {
+            memory: isMemoryEvent,
+            ...(isMemoryEvent ? { allCards: false } : {}),
+          });
         }
       };
 

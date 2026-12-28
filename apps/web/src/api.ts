@@ -18,6 +18,13 @@ import type {
   EmailSendResult,
   HealthResponse,
   MeResponse,
+  MemoryEntriesResponse,
+  MemoryEntry,
+  MemoryLink,
+  MemoryOverviewResponse,
+  MemoryPointer,
+  MemoryPointerSnapshot,
+  MemoryWriteReceipt,
   MyProjectJoinRequest,
   Project,
   ProjectJoinRequest,
@@ -414,6 +421,173 @@ export const api = {
         ifMatch: String(version),
         body: JSON.stringify(body),
       },
+    );
+  },
+
+  getProjectMemory(projectId: string): Promise<MemoryOverviewResponse> {
+    return request<MemoryOverviewResponse>(
+      `/projects/${encodeURIComponent(projectId)}/memory`,
+    );
+  },
+
+  getProjectMemoryEntries(
+    projectId: string,
+    params?: { limit?: number; cursor?: string; since?: string },
+  ): Promise<MemoryEntriesResponse> {
+    const search = new URLSearchParams();
+    if (params?.limit !== undefined) search.set("limit", String(params.limit));
+    if (params?.cursor) search.set("cursor", params.cursor);
+    if (params?.since) search.set("since", params.since);
+    const qs = search.toString();
+    return request<MemoryEntriesResponse>(
+      `/projects/${encodeURIComponent(projectId)}/memory/entries${qs ? `?${qs}` : ""}`,
+    );
+  },
+
+  createProjectMemoryEntry(
+    projectId: string,
+    input: {
+      title: string;
+      body: string;
+      tags?: string[];
+      source_card_id?: string | null;
+      message_id?: string;
+    },
+  ): Promise<{ entry: MemoryEntry } & MemoryWriteReceipt> {
+    return request<{ entry: MemoryEntry } & MemoryWriteReceipt>(
+      `/projects/${encodeURIComponent(projectId)}/memory/entries`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+  },
+
+  deleteProjectMemoryEntry(
+    projectId: string,
+    entryId: string,
+    version: number,
+    options?: { revokeLinks?: boolean; messageId?: string },
+  ): Promise<
+    {
+      entry_id: string;
+      version: number;
+      revoked_links: number;
+      event?: MemoryWriteReceipt;
+    } & Partial<MemoryWriteReceipt>
+  > {
+    const search = new URLSearchParams();
+    if (options?.revokeLinks) search.set("revoke_links", "1");
+    if (options?.messageId) search.set("message_id", options.messageId);
+    const qs = search.toString();
+    return request(
+      `/projects/${encodeURIComponent(projectId)}/memory/entries/${encodeURIComponent(entryId)}${qs ? `?${qs}` : ""}`,
+      { method: "DELETE", ifMatch: version },
+    );
+  },
+
+  setProjectMemoryEntryShareable(
+    projectId: string,
+    entryId: string,
+    shareable: boolean,
+    messageId?: string,
+  ): Promise<{ entry: MemoryEntry; revoked_links: number } & MemoryWriteReceipt> {
+    return request<{ entry: MemoryEntry; revoked_links: number } & MemoryWriteReceipt>(
+      `/projects/${encodeURIComponent(projectId)}/memory/entries/${encodeURIComponent(entryId)}/shareable`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          shareable,
+          ...(messageId ? { message_id: messageId } : {}),
+        }),
+      },
+    );
+  },
+
+  getProjectMemoryLinks(projectId: string): Promise<{ project_id: string; links: MemoryLink[] }> {
+    return request<{ project_id: string; links: MemoryLink[] }>(
+      `/projects/${encodeURIComponent(projectId)}/memory/links`,
+    );
+  },
+
+  requestProjectMemoryLink(
+    projectId: string,
+    entryId: string,
+    messageId?: string,
+  ): Promise<{ link: MemoryLink } & MemoryWriteReceipt> {
+    return request<{ link: MemoryLink } & MemoryWriteReceipt>(
+      `/projects/${encodeURIComponent(projectId)}/memory/links`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          entry_id: entryId,
+          ...(messageId ? { message_id: messageId } : {}),
+        }),
+      },
+    );
+  },
+
+  approveProjectMemoryLink(
+    projectId: string,
+    linkId: string,
+    messageId?: string,
+  ): Promise<{ link: MemoryLink } & MemoryWriteReceipt> {
+    return request<{ link: MemoryLink } & MemoryWriteReceipt>(
+      `/projects/${encodeURIComponent(projectId)}/memory/links/${encodeURIComponent(linkId)}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify(messageId ? { message_id: messageId } : {}),
+      },
+    );
+  },
+
+  rejectProjectMemoryLink(
+    projectId: string,
+    linkId: string,
+    reason?: string,
+    messageId?: string,
+  ): Promise<{ link: MemoryLink } & MemoryWriteReceipt> {
+    return request<{ link: MemoryLink } & MemoryWriteReceipt>(
+      `/projects/${encodeURIComponent(projectId)}/memory/links/${encodeURIComponent(linkId)}/reject`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(reason?.trim() ? { reason: reason.trim() } : {}),
+          ...(messageId ? { message_id: messageId } : {}),
+        }),
+      },
+    );
+  },
+
+  revokeProjectMemoryLink(
+    projectId: string,
+    linkId: string,
+    reason?: string,
+    messageId?: string,
+  ): Promise<{ link: MemoryLink } & MemoryWriteReceipt> {
+    return request<{ link: MemoryLink } & MemoryWriteReceipt>(
+      `/projects/${encodeURIComponent(projectId)}/memory/links/${encodeURIComponent(linkId)}/revoke`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(reason?.trim() ? { reason: reason.trim() } : {}),
+          ...(messageId ? { message_id: messageId } : {}),
+        }),
+      },
+    );
+  },
+
+  getProjectMemoryPointers(
+    projectId: string,
+  ): Promise<{ project_id: string; pointers: MemoryPointer[] }> {
+    return request<{ project_id: string; pointers: MemoryPointer[] }>(
+      `/projects/${encodeURIComponent(projectId)}/memory/pointers`,
+    );
+  },
+
+  readProjectMemoryPointer(
+    projectId: string,
+    linkId: string,
+  ): Promise<MemoryPointerSnapshot> {
+    return request<MemoryPointerSnapshot>(
+      `/projects/${encodeURIComponent(projectId)}/memory/pointers/${encodeURIComponent(linkId)}`,
     );
   },
 
